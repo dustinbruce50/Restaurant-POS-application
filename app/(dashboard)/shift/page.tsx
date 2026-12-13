@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { IconBuildingStore, IconDownload, IconFileCode, IconPlayerStop, IconPrinter } from "@tabler/icons-react"
+import { IconBuildingStore, IconFileCode, IconPlayerStop } from "@tabler/icons-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -13,10 +13,11 @@ import { PosHeader } from "@/components/layout/pos-header"
 import { useApproval } from "@/components/auth/approval-provider"
 import { OpenShiftDialog } from "@/components/shift/open-shift-dialog"
 import { useShift, type ZReport } from "@/components/shift/shift-provider"
-import { ZReportView, zReportCsv, zReportHtml } from "@/components/shift/z-report"
+import { ZReportView } from "@/components/shift/z-report"
+import { ZReportPrintControls } from "@/components/shift/z-report-print-dialog"
 import { useNotifications } from "@/components/notifications/notifications-provider"
 import { buildInvoice, invoiceToXml } from "@/lib/einvoice"
-import { downloadFile, printHtml } from "@/lib/download"
+import { downloadFile } from "@/lib/download"
 import { delay } from "@/lib/mock"
 import { fmt, parseMoney } from "@/lib/money"
 import { cn } from "@/lib/utils"
@@ -53,10 +54,6 @@ export default function ShiftPage() {
     setSaving(false)
     setClosing(false)
     if (report) setViewing(report)
-  }
-
-  const print = (r: ZReport) => {
-    if (!printHtml(`Z-report ${r.number}`, zReportHtml(r, seller.name))) notify({ title: "Allow pop-ups to print", type: "warning", persist: false })
   }
 
   const exportInvoice = (sale: (typeof sales)[number], fmtType: "json" | "xml") => {
@@ -174,16 +171,13 @@ export default function ShiftPage() {
 
       {/* Z-report viewer */}
       <Dialog open={!!viewing} onOpenChange={(o) => !o && setViewing(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] grid-rows-[auto_minmax(0,1fr)_auto_auto] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Z-report {viewing?.number}</DialogTitle>
             <DialogDescription>{seller.name}</DialogDescription>
           </DialogHeader>
-          <div className="max-h-96 overflow-y-auto pr-1">{viewing && <ZReportView r={viewing} />}</div>
-          <DialogFooter className="gap-2">
-            <Button variant="outline" className="gap-1.5 rounded-xl" onClick={() => viewing && downloadFile(`${viewing.number}.csv`, zReportCsv(viewing), "text/csv")}><IconDownload className="h-4 w-4" /> CSV</Button>
-            <Button className="gap-1.5 rounded-xl" onClick={() => viewing && print(viewing)}><IconPrinter className="h-4 w-4" /> Print</Button>
-          </DialogFooter>
+          <div className="max-h-96 min-h-0 overflow-y-auto pr-1">{viewing && <ZReportView r={viewing} />}</div>
+          {viewing && <ZReportPrintControls key={viewing.number} report={viewing} business={seller.name} />}
         </DialogContent>
       </Dialog>
 

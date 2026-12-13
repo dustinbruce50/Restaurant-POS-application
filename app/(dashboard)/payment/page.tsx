@@ -1,7 +1,7 @@
 "use client"
 
-import { useState, useEffect } from "react"
-import { IconCircleCheck, IconCreditCard, IconMail, IconPrinter, IconUsersGroup } from "@tabler/icons-react"
+import { useEffect, useRef, useState } from "react"
+import { IconCircleCheck, IconCreditCard, IconMail, IconPrinter, IconReceipt, IconUsersGroup } from "@tabler/icons-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -50,6 +50,8 @@ const chip = (on: boolean) =>
 const field = "mt-1 rounded-xl border-0 bg-secondary"
 const card = "rounded-2xl border border-border bg-card p-5"
 
+type PrinterCandidate = { id: string; label: string; kind: "usb" | "serial" | "network" }
+
 export default function PaymentPage() {
   const { notify } = useNotifications()
   const { log } = useAudit()
@@ -91,6 +93,36 @@ export default function PaymentPage() {
     if (!receiptPreviewUrl) return
     return () => URL.revokeObjectURL(receiptPreviewUrl)
       }, [receiptPreviewUrl])
+
+  const [printerDialogOpen, setPrinterDialogOpen] = useState(false)
+  const [printerCandidates, setPrinterCandidates] = useState<PrinterCandidate[]>([])
+  const [printerId, setPrinterId] = useState("dummy")
+  const [discoveryStatus, setDiscoveryStatus] = useState<"loading" | "ready" | "failed">("loading")
+  const [previewPending, setPreviewPending] = useState(false)
+  const previewRequest = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadPrinters() {
+      try {
+        const response = await fetch("/api/print", { signal: controller.signal })
+        if (!response.ok) throw new Error("Printer discovery failed")
+        const { printers } = await response.json()
+        if (controller.signal.aborted) return
+        setPrinterCandidates(printers)
+        setDiscoveryStatus("ready")
+      } catch {
+        if (!controller.signal.aborted) setDiscoveryStatus("failed")
+      }
+    }
+
+    void loadPrinters()
+    return () => {
+      controller.abort()
+      previewRequest.current?.abort()
+    }
+  }, [])
 
   // ---- money (integer cents) ----
   const order = orders.find((o) => o.id === orderId)
@@ -184,8 +216,7 @@ export default function PaymentPage() {
 
   const newPayment = () => {
     setPaid([]); setRedeem(""); setTipPreset(null); setCustomTip(""); setSplitMode("none"); setSeatOf({}); setPayerAmounts(["", ""]); setError(""); setEmail("")
-    
-    //add reset receipt preview when starting a new payment
+   
     setReceiptPreviewUrl(null)
     setOrderId("")
   }
@@ -198,8 +229,19 @@ export default function PaymentPage() {
     log({ category: "Payment", action: "Receipt emailed", detail: `${order.id} → ${email.replace(/^(.).*(@.*)$/, "$1•••$2")}` })
     notify({ title: "Receipt sent", description: `Emailed to ${email}.` })
   }
-  async function handlerReceiptPrint(){
-    /**
+  function changePrinterDialog(open: boolean) {
+    if (!open && printerId !== "dummy" && previewRequest.current) return
+    setPrinterDialogOpen(open)
+    if (!open) {
+      previewRequest.current?.abort()
+      previewRequest.current = null
+      setPreviewPending(false)
+      setReceiptPreviewUrl(null)
+    }
+  }
+
+  async function handlerReceiptPrint() {
+     /**
      * Called from Reciept Icon button next to print
      * make call to /api/print
      * Takes a reciept obeject, 
@@ -207,31 +249,48 @@ export default function PaymentPage() {
      * 
      * sets RecieptPreviewUrl to blob url for preview in dialog box
      */
-  
-    try{
+    if (previewRequest.current) return
+    const controller = new AbortController()
+    previewRequest.current = controller
+    setPreviewPending(true)
+    const isPreview = printerId === "dummy"
+
+    try {
       const response = await fetch("/api/print", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ receipt: JSON.stringify(receipt) }),
+        body: JSON.stringify({ receipt: JSON.stringify(receipt), printerId }),
+        signal: controller.signal,
       })
-      console.log("Print response:", response)
-      if (!response.ok) throw new Error(`"Print failed (${response.status}): ${await response.text()}"`)
+
+      if (!response.ok) {
+        throw new Error(`Receipt output failed (${response.status})`)
+      }
+
+      if (!isPreview) {
+        if (!controller.signal.aborted) notify({ title: "Receipt sent to printer" })
+        return
+      }
 
       const image = await response.blob()
       if (image.type !== "image/png") {
-        throw new Error(`Expected a PNG receipt, received ${image.type || "unknown content type"}`)
+        throw new Error("Expected a PNG receipt")
       }
-
-      setReceiptPreviewUrl(URL.createObjectURL(image))
-      
-
+      if (!controller.signal.aborted) {
+        setReceiptPreviewUrl(URL.createObjectURL(image))
+      }
     } catch (error) {
-      console.error(error)
-      notify({ title: "Print failed", type: "error", description: error instanceof Error ? error.message : "Unknown error" })
+      if (!controller.signal.aborted) {
+        console.error(error)
+        notify({ title: isPreview ? "Print preview failed" : "USB printing failed", type: "error" })
+      }
+    } finally {
+      if (previewRequest.current === controller) {
+        previewRequest.current = null
+        setPreviewPending(false)
+      }
     }
   }
-
-
 
   const receipt: ReceiptData = { orderId: order.id, table: order.table, items, subtotal, taxLines, tip, loyalty, total: payable, payments: paid, paidAt }
 
@@ -255,29 +314,38 @@ export default function PaymentPage() {
               </div>
             </div>
             <Receipt r={receipt} />
-            <>{/**
-             * Dialogue popup for simulated ESC/POS printer output
-             */}</>
-            <Dialog
-  open={receiptPreviewUrl !== null}
-  onOpenChange={(open) => {
-    if (!open) setReceiptPreviewUrl(null)
-  }}
->
-  <DialogContent
-    aria-describedby={undefined}
-    className="max-h-[85vh] overflow-y-auto"
-  >
-    <DialogTitle>Thermal receipt preview</DialogTitle>
-    {receiptPreviewUrl && (
-      <img
-        src={receiptPreviewUrl}
-        alt={`Thermal receipt for ${receipt.orderId}`}
-        className="mx-auto h-auto max-w-full"
-      />
-    )}
-  </DialogContent>
-</Dialog>
+            <Dialog open={printerDialogOpen} onOpenChange={changePrinterDialog}>
+              <DialogContent aria-describedby={undefined} className="max-h-[85vh] overflow-y-auto">
+                <DialogTitle>Print receipt</DialogTitle>
+                <Label htmlFor="receipt-printer">Printer</Label>
+                <Select value={printerId} onValueChange={setPrinterId} disabled={previewPending}>
+                  <SelectTrigger id="receipt-printer">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="dummy">Dummy printer (preview)</SelectItem>
+                    {printerCandidates.map((printer) => (
+                      <SelectItem key={printer.id} value={printer.id} disabled={printer.kind !== "usb"}>
+                        {printer.label}{printer.kind !== "usb" && " (not configured)"}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {discoveryStatus === "loading" && <p role="status">Looking for printers…</p>}
+                {discoveryStatus === "failed" && <p role="status">Printer discovery failed.</p>}
+                {printerId === "dummy" && receiptPreviewUrl && (
+                  <img
+                    src={receiptPreviewUrl}
+                    alt={`Thermal receipt for ${receipt.orderId}`}
+                    className="mx-auto h-auto max-w-full"
+                  />
+                )}
+                <Button onClick={handlerReceiptPrint} disabled={previewPending}>
+                  {previewPending && <Spinner />}
+                  {printerId === "dummy" ? "Generate preview" : "Send to printer"}
+                </Button>
+              </DialogContent>
+            </Dialog>
             <div className="mx-auto flex max-w-sm flex-col gap-2 print:hidden">
               <div className="flex gap-2">
                 <Input className="rounded-xl border-0 bg-secondary" type="email" placeholder="customer@email.com" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -287,7 +355,7 @@ export default function PaymentPage() {
               </div>
               <div className="flex gap-2">
                 <>{/**new button for printing to POS printer; iconReceipt from the op icon library */}</>
-                <Button variant="outline" className="flex-1 gap-1.5 rounded-xl" onClick={handlerReceiptPrint}><IconReceipt className="h-4 w-4" /> Print</Button>
+                <Button variant="outline" className="flex-1 gap-1.5 rounded-xl" onClick={() => changePrinterDialog(true)}><IconReceipt className="h-4 w-4" /> Print receipt</Button>
                 <Button variant="outline" className="flex-1 gap-1.5 rounded-xl" onClick={() => window.print()}><IconPrinter className="h-4 w-4" /> Print</Button>
                 <Button className="flex-1 rounded-xl" onClick={newPayment}>Next payment</Button>
               </div>
