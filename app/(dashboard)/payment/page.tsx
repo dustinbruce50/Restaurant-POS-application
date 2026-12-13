@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import { IconCircleCheck, IconCreditCard, IconMail, IconPrinter, IconUsersGroup } from "@tabler/icons-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -22,6 +22,7 @@ import { ROUTES } from "@/lib/routes"
 import { allocate, fmt, luhn, parseMoney, TAX_RATES, validExpiry } from "@/lib/money"
 import { delay } from "@/lib/mock"
 import { cn } from "@/lib/utils"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 const tipOptions = [
   { label: "15%", value: 0.15 },
@@ -85,6 +86,11 @@ export default function PaymentPage() {
   const [paidAt, setPaidAt] = useState(0)
   const [email, setEmail] = useState("")
   const [emailing, setEmailing] = useState(false)
+  const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!receiptPreviewUrl) return
+    return () => URL.revokeObjectURL(receiptPreviewUrl)
+      }, [receiptPreviewUrl])
 
   // ---- money (integer cents) ----
   const order = orders.find((o) => o.id === orderId)
@@ -141,7 +147,11 @@ export default function PaymentPage() {
     }
     if (method === "cash" && change < 0) return setError("Cash received is less than the amount due.")
     if (method === "gift" && (giftLeft === null || giftLeft < current.cents)) return setError("Check the gift card balance first, or its balance is too low. Pay with another method.")
-
+    
+    //Keep this order selected after payment removes it from the unpaid list to print correct receipt
+    setOrderId(order.id)
+    //
+    
     setProcessing(true)
     await delay(1100)
     const payment: ReceiptPayment = {
@@ -174,6 +184,9 @@ export default function PaymentPage() {
 
   const newPayment = () => {
     setPaid([]); setRedeem(""); setTipPreset(null); setCustomTip(""); setSplitMode("none"); setSeatOf({}); setPayerAmounts(["", ""]); setError(""); setEmail("")
+    
+    //add reset receipt preview when starting a new payment
+    setReceiptPreviewUrl(null)
     setOrderId("")
   }
 
@@ -185,6 +198,40 @@ export default function PaymentPage() {
     log({ category: "Payment", action: "Receipt emailed", detail: `${order.id} → ${email.replace(/^(.).*(@.*)$/, "$1•••$2")}` })
     notify({ title: "Receipt sent", description: `Emailed to ${email}.` })
   }
+  async function handlerReceiptPrint(){
+    /**
+     * Called from Reciept Icon button next to print
+     * make call to /api/print
+     * Takes a reciept obeject, 
+     * Returns png blob
+     * 
+     * sets RecieptPreviewUrl to blob url for preview in dialog box
+     */
+  
+    try{
+      const response = await fetch("/api/print", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ receipt: JSON.stringify(receipt) }),
+      })
+      console.log("Print response:", response)
+      if (!response.ok) throw new Error(`"Print failed (${response.status}): ${await response.text()}"`)
+
+      const image = await response.blob()
+      if (image.type !== "image/png") {
+        throw new Error(`Expected a PNG receipt, received ${image.type || "unknown content type"}`)
+      }
+
+      setReceiptPreviewUrl(URL.createObjectURL(image))
+      
+
+    } catch (error) {
+      console.error(error)
+      notify({ title: "Print failed", type: "error", description: error instanceof Error ? error.message : "Unknown error" })
+    }
+  }
+
+
 
   const receipt: ReceiptData = { orderId: order.id, table: order.table, items, subtotal, taxLines, tip, loyalty, total: payable, payments: paid, paidAt }
 
@@ -208,6 +255,29 @@ export default function PaymentPage() {
               </div>
             </div>
             <Receipt r={receipt} />
+            <>{/**
+             * Dialogue popup for simulated ESC/POS printer output
+             */}</>
+            <Dialog
+  open={receiptPreviewUrl !== null}
+  onOpenChange={(open) => {
+    if (!open) setReceiptPreviewUrl(null)
+  }}
+>
+  <DialogContent
+    aria-describedby={undefined}
+    className="max-h-[85vh] overflow-y-auto"
+  >
+    <DialogTitle>Thermal receipt preview</DialogTitle>
+    {receiptPreviewUrl && (
+      <img
+        src={receiptPreviewUrl}
+        alt={`Thermal receipt for ${receipt.orderId}`}
+        className="mx-auto h-auto max-w-full"
+      />
+    )}
+  </DialogContent>
+</Dialog>
             <div className="mx-auto flex max-w-sm flex-col gap-2 print:hidden">
               <div className="flex gap-2">
                 <Input className="rounded-xl border-0 bg-secondary" type="email" placeholder="customer@email.com" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -216,6 +286,8 @@ export default function PaymentPage() {
                 </Button>
               </div>
               <div className="flex gap-2">
+                <>{/**new button for printing to POS printer; iconReceipt from the op icon library */}</>
+                <Button variant="outline" className="flex-1 gap-1.5 rounded-xl" onClick={handlerReceiptPrint}><IconReceipt className="h-4 w-4" /> Print</Button>
                 <Button variant="outline" className="flex-1 gap-1.5 rounded-xl" onClick={() => window.print()}><IconPrinter className="h-4 w-4" /> Print</Button>
                 <Button className="flex-1 rounded-xl" onClick={newPayment}>Next payment</Button>
               </div>
